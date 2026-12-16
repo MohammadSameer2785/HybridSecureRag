@@ -19,7 +19,7 @@ class Settings(BaseSettings):
 
     # LLM configuration
     llm_api_key: str = Field(default="", alias="LLM_API_KEY")
-    llm_model: str = Field(default="gemini-2.5-flash", alias="LLM_MODEL")
+    llm_model: str = Field(default="gemini-3.5-flash-lite", alias="LLM_MODEL")
 
     # Embedding model (CPU-friendly default)
     embedding_model: str = Field(
@@ -34,23 +34,41 @@ class Settings(BaseSettings):
         le=1.0,
         alias="CACHE_SIMILARITY_THRESHOLD",
     )
+    cache_ttl_seconds: int = Field(default=86400, ge=1, alias="CACHE_TTL_SECONDS")
     top_k: int = Field(default=5, ge=1, alias="TOP_K")
-    chunk_size: int = Field(default=500, ge=50, alias="CHUNK_SIZE")
+    retriever_k: int = Field(default=8, ge=1, alias="RETRIEVER_K")
+    rrf_k: int = Field(default=60, ge=1, alias="RRF_K")
+    chunk_size: int = Field(default=400, ge=50, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=50, ge=0, alias="CHUNK_OVERLAP")
+    corpus_version: str = Field(default="v1", alias="CORPUS_VERSION")
 
     # Feature flags
     enable_security: bool = Field(default=False, alias="ENABLE_SECURITY")
+    enable_deberta_classifier: bool = Field(default=False, alias="ENABLE_DEBERTA_CLASSIFIER")
     enable_cache: bool = Field(default=True, alias="ENABLE_CACHE")
     enable_hybrid_search: bool = Field(default=True, alias="ENABLE_HYBRID_SEARCH")
+    enable_reranker: bool = Field(default=False, alias="ENABLE_RERANKER")
+    reranker_model: str = Field(
+        default="cross-encoder/ms-marco-MiniLM-L-6-v2",
+        alias="RERANKER_MODEL",
+    )
 
     # Local storage paths
     chroma_persist_dir: Path = Field(
         default=PROJECT_ROOT / "data" / "chroma_db",
         alias="CHROMA_PERSIST_DIR",
     )
+    bm25_index_path: Path = Field(
+        default=PROJECT_ROOT / "data" / "bm25_index.json",
+        alias="BM25_INDEX_PATH",
+    )
     cache_db_path: Path = Field(
         default=PROJECT_ROOT / "data" / "semantic_cache.db",
         alias="CACHE_DB_PATH",
+    )
+    metrics_db_path: Path = Field(
+        default=PROJECT_ROOT / "data" / "metrics.db",
+        alias="METRICS_DB_PATH",
     )
 
     @property

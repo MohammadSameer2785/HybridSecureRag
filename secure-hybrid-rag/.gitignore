@@ -1,5 +1,7 @@
 # Python virtual environments
 .venv/
+.ragvenv/
+ragvenv/
 venv/
 env/
 ENV/
@@ -17,9 +19,14 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# ChromaDB local storage
+# ChromaDB & BM25 local storage
 chroma_db/
 data/chroma_db/
+data/eval_chroma_db/
+data/eval_defended_chroma_db/
+data/bm25_index.json
+data/eval_bm25_index.json
+data/eval_defended_bm25_index.json
 *.chroma
 
 # SQLite databases
