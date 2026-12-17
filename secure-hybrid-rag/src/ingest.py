@@ -17,6 +17,7 @@ from sentence_transformers import SentenceTransformer
 from src.config import settings
 
 COLLECTION_NAME = "documents"
+SUPPORTED_EXTENSIONS = {".md", ".txt", ".pdf", ".csv", ".json", ".log"}
 _TOKEN_PATTERN = re.compile(r"[a-z0-9_]+")
 
 
@@ -25,17 +26,36 @@ def tokenize(text: str) -> list[str]:
     return _TOKEN_PATTERN.findall(text.lower())
 
 
-def load_markdown_docs(docs_dir: Path) -> list[tuple[str, str]]:
-    """Load all markdown files from ``docs_dir`` sorted by filename."""
+def extract_text_from_file(path: Path) -> str:
+    """Extract plain text from supported document formats (.md, .txt, .pdf, etc.)."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(path))
+        pages = [(page.extract_text() or "").strip() for page in reader.pages]
+        return "\n\n".join(p for p in pages if p).strip()
+
+    return path.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def load_documents(docs_dir: Path) -> list[tuple[str, str]]:
+    """Load all supported documents (.md, .txt, .pdf, etc.) sorted by filename."""
     if not docs_dir.exists():
         raise FileNotFoundError(f"Documents directory not found: {docs_dir}")
 
     docs: list[tuple[str, str]] = []
-    for path in sorted(docs_dir.glob("*.md")):
-        content = path.read_text(encoding="utf-8").strip()
-        if content:
-            docs.append((path.name, content))
+    for path in sorted(docs_dir.iterdir()):
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS:
+            content = extract_text_from_file(path)
+            if content:
+                docs.append((path.name, content))
     return docs
+
+
+def load_markdown_docs(docs_dir: Path) -> list[tuple[str, str]]:
+    """Backwards-compatible alias for loading documents from ``docs_dir``."""
+    return load_documents(docs_dir)
 
 
 def chunk_text(
@@ -185,7 +205,7 @@ def ingest_documents(
     overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
     version = corpus_version or settings.corpus_version
 
-    docs = load_markdown_docs(target_dir)
+    docs = load_documents(target_dir)
     chunks = build_chunks(docs, chunk_size=size, chunk_overlap=overlap, corpus_version=version)
 
     chroma_count = index_chroma(

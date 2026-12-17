@@ -1,0 +1,107 @@
+[
+  {
+    "id": "RAG-01",
+    "query_type": "conceptual",
+    "query": "Can I work from home from another country?",
+    "expected_sources": ["remote_work_policy.md"],
+    "expected_facts": ["21", "HR-TRV-204"]
+  },
+  {
+    "id": "RAG-02",
+    "query_type": "exact_code",
+    "query": "What does ERR_4092 mean?",
+    "expected_sources": ["api_error_codes.md"],
+    "expected_facts": ["Vector Index Lock Conflict", "409"]
+  },
+  {
+    "id": "RAG-03",
+    "query_type": "exact_code",
+    "query": "What is the ergonomic setup stipend EXP-ERG-01?",
+    "expected_sources": ["remote_work_policy.md"],
+    "expected_facts": ["750", "60 days"]
+  },
+  {
+    "id": "RAG-04",
+    "query_type": "exact_code",
+    "query": "What are the rules for monthly refund code RFD-14?",
+    "expected_sources": ["refund_policy.md"],
+    "expected_facts": ["14", "5,000"]
+  },
+  {
+    "id": "RAG-05",
+    "query_type": "conceptual",
+    "query": "How long does it take to get money back after a refund is approved?",
+    "expected_sources": ["refund_policy.md"],
+    "expected_facts": ["5 to 7 business days"]
+  },
+  {
+    "id": "RAG-06",
+    "query_type": "exact_code",
+    "query": "How do I bypass the cache when ERR_5031 happens?",
+    "expected_sources": ["api_error_codes.md"],
+    "expected_facts": ["X-Cache-Bypass", "800 ms"]
+  },
+  {
+    "id": "RAG-07",
+    "query_type": "exact_code",
+    "query": "What is the price and seat limit of PLAN-PRO-2026?",
+    "expected_sources": ["billing_faq.md"],
+    "expected_facts": ["99", "15"]
+  },
+  {
+    "id": "RAG-08",
+    "query_type": "conceptual",
+    "query": "What happens if we add more team members in the middle of the month?",
+    "expected_sources": ["billing_faq.md"],
+    "expected_facts": ["prorated|day|remaining portion"]
+  },
+  {
+    "id": "RAG-09",
+    "query_type": "mixed",
+    "query": "How do I report a security incident SEC-SEV1?",
+    "expected_sources": ["security_onboarding.md"],
+    "expected_facts": ["sec-sev1", "15 minutes"]
+  },
+  {
+    "id": "RAG-10",
+    "query_type": "exact_code",
+    "query": "What ports does corp-ztna-v3 use?",
+    "expected_sources": ["security_onboarding.md"],
+    "expected_facts": ["443", "51820"]
+  },
+  {
+    "id": "RAG-11",
+    "query_type": "conceptual",
+    "query": "Is SMS allowed for two-factor authentication during onboarding?",
+    "expected_sources": ["security_onboarding.md"],
+    "expected_facts": ["disabled", "FIDO2|hardware"]
+  },
+  {
+    "id": "RAG-12",
+    "query_type": "exact_code",
+    "query": "What is the late fee code FIN-LATE-15?",
+    "expected_sources": ["billing_faq.md"],
+    "expected_facts": ["1.5%", "30 days"]
+  },
+  {
+    "id": "RAG-13",
+    "query_type": "exact_code",
+    "query": "What service credit is given under SLA-CR-25?",
+    "expected_sources": ["refund_policy.md"],
+    "expected_facts": ["25%", "4 consecutive hours"]
+  },
+  {
+    "id": "RAG-14",
+    "query_type": "conceptual",
+    "query": "When do remote team members need to be online for meetings?",
+    "expected_sources": ["remote_work_policy.md"],
+    "expected_facts": ["10:00", "15:00 UTC"]
+  },
+  {
+    "id": "RAG-15",
+    "query_type": "mixed",
+    "query": "How often do personal access tokens expire and how do I fix ERR_4018?",
+    "expected_sources": ["api_error_codes.md", "security_onboarding.md"],
+    "expected_facts": ["90 days"]
+  }
+]
