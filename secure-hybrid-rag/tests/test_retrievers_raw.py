@@ -20,7 +20,7 @@ from src.ingest import COLLECTION_NAME, load_bm25_index, tokenize
 
 def query_chroma(
     query: str,
-    model: SentenceTransformer,
+    model:                                                                                                                              ,
     collection: chromadb.Collection,
     top_k: int = 3,
 ) -> list[dict[str, Any]]:
