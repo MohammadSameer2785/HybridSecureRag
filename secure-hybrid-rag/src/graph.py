@@ -16,7 +16,7 @@ from src.retrievers import (
     rerank_docs,
     vector_search,
 )
-from src.security import scan_chunks, validate_output
+from src.security import check_query_guard, scan_chunks, validate_output
 
 
 class RAGState(TypedDict, total=False):
@@ -48,6 +48,39 @@ class RAGState(TypedDict, total=False):
     security_blocked: bool
     security_reasons: list[str]
     extra_system_instruction: str | None
+
+
+def query_guard_node(state: RAGState) -> dict[str, Any]:
+    """Layer 0: Block restricted/confidential queries before cache lookup or retrieval."""
+    start_ts = state.get("request_start_ts") or time.perf_counter()
+    blocked, refusal_msg, reasons = check_query_guard(state["query"])
+    if blocked:
+        return {
+            "request_start_ts": start_ts,
+            "answer": refusal_msg,
+            "fused_docs": [],
+            "cache_hit": False,
+            "cache_tier": "BLOCKED",
+            "cache_score": 0.0,
+            "retrieval_ms": 0.0,
+            "latency_ms": 0.0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "tokens_saved": 0,
+            "cost_saved_usd": 0.0,
+            "security_flagged": True,
+            "security_blocked": True,
+            "security_reasons": reasons,
+        }
+    return {"request_start_ts": start_ts}
+
+
+def route_after_query_guard(state: RAGState) -> str:
+    """Short-circuit blocked queries straight to telemetry logging."""
+    if state.get("security_blocked"):
+        return "log_metrics"
+    return "cache_lookup"
 
 
 def cache_lookup_node(state: RAGState) -> dict[str, Any]:
@@ -211,6 +244,7 @@ def build_graph():
     """Compile the hybrid RAG + two-tier semantic cache + security LangGraph StateGraph."""
     builder = StateGraph(RAGState)
 
+    builder.add_node("query_guard", query_guard_node)
     builder.add_node("cache_lookup", cache_lookup_node)
     builder.add_node("retrieve_vector", retrieve_vector_node)
     builder.add_node("retrieve_bm25", retrieve_bm25_node)
@@ -221,7 +255,12 @@ def build_graph():
     builder.add_node("cache_write", cache_write_node)
     builder.add_node("log_metrics", log_metrics_node)
 
-    builder.add_edge(START, "cache_lookup")
+    builder.add_edge(START, "query_guard")
+    builder.add_conditional_edges(
+        "query_guard",
+        route_after_query_guard,
+        ["cache_lookup", "log_metrics"],
+    )
     builder.add_conditional_edges(
         "cache_lookup",
         route_after_cache,

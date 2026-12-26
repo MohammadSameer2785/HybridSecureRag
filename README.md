@@ -1,20 +1,24 @@
 # Secure Hybrid RAG + Two-Tier Semantic Cache
 
-A modular, CPU-friendly **Hybrid Retrieval-Augmented Generation (RAG)** system built with **LangGraph**, combining **dense vector search (ChromaDB)**, **sparse keyword search (BM25)**, **Reciprocal Rank Fusion (RRF)**, a **two-tier semantic cache (SQLite + ChromaDB)**, and **4-layer indirect prompt injection defenses**.
+A modular, CPU-friendly **Hybrid Retrieval-Augmented Generation (RAG)** system built with **LangGraph**, **FastAPI**, and **React (Vite)**. It combines **dense vector search (ChromaDB)**, **sparse keyword search (BM25)**, **Reciprocal Rank Fusion (RRF)**, a **two-tier semantic cache (SQLite + ChromaDB)**, **5-layer prompt & query security defenses**, and a **full-stack web UI** supporting `.pdf`, `.txt`, `.md`, `.csv`, `.json`, and `.log` uploads.
 
 ---
 
 ## Architecture
 
-The pipeline is orchestrated as a LangGraph `StateGraph` (`src/graph.py`) with conditional cache routing, parallel retrieval, and defense-in-depth security gates:
+The core pipeline is orchestrated as a LangGraph `StateGraph` (`src/graph.py`) with conditional cache routing, parallel retrieval, layered security gates, and SQLite telemetry:
 
 ```mermaid
 flowchart TD
-    A([START]) --> B[cache_lookup<br/>L1 SQLite SHA-256 -> L2 Chroma Cosine]
-    B -->|Cache Hit| H[log_metrics<br/>SQLite Telemetry]
+    UI[React UI :5173<br/>Upload · Query · Telemetry] --> API[FastAPI Backend :8000<br/>/api/documents · /api/query · /api/metrics]
+    API --> A([START])
+    A --> QG[query_guard<br/>Layer 0: Restricted Topic & Jailbreak Gate]
+    QG -->|Blocked| H[log_metrics<br/>SQLite request_metrics]
+    QG -->|Safe| B[cache_lookup<br/>L1 SQLite SHA-256 -> L2 Chroma Cosine]
+    B -->|Cache Hit| H[log_metrics<br/>SQLite request_metrics]
     B -->|Cache Miss| C1[retrieve_vector<br/>ChromaDB Cosine]
     B -->|Cache Miss| C2[retrieve_bm25<br/>BM25Okapi]
-    C1 --> D[fuse_rrf<br/>RRF k=60 + Optional Reranker]
+    C1 --> D[fuse_rrf<br/>RRF k=60 + Optional Cross-Encoder]
     C2 --> D
     D --> E[security_scan<br/>Layer 2: Regex + Semantic + Optional DeBERTa]
     E --> F[generate<br/>Layer 3: Spotlighting + Gemini LLM]
@@ -28,39 +32,54 @@ flowchart TD
 
 ## Key Features
 
-- **Hybrid Retrieval + Reciprocal Rank Fusion (RRF):**
-  - Runs dense vector search (`BAAI/bge-small-en-v1.5` via `sentence-transformers` + ChromaDB) and sparse keyword search (`BM25Okapi` with a shared `tokenize()` helper) in parallel.
-  - Fuses rankings via $\text{score}(d) = \sum \frac{1}{60 + \text{rank}(d)}$, avoiding scale mismatches between cosine similarity and unbounded BM25 scores while preserving exact-match accuracy for codes like `ERR_4092`, `RFD-30`, and `PLAN-ENT-2026`.
-  - Optional local cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) toggled via `ENABLE_RERANKER`.
-- **Two-Tier Semantic Cache + SQLite Telemetry (`src/cache.py`):**
-  - **L1 Exact Cache (SQLite):** Normalizes queries and hashes `normalized_query | corpus_version` with SHA-256 for sub-5ms hits without running embeddings or vector search.
-  - **L2 Semantic Cache (ChromaDB):** Matches paraphrased queries using cosine similarity (`>= CACHE_SIMILARITY_THRESHOLD`, default `0.91`).
-  - **Cache Invalidation:** Scoped by `corpus_version` and `TTL` (`CACHE_TTL_SECONDS`, default `86400s`).
-  - **Telemetry (`data/metrics.db`):** Logs every request (`L1_exact`, `L2_semantic`, `MISS`), latencies, token usage, cost, and savings (`get_metrics_summary()` computes hit rates, P50/P95 hit vs. miss latency, tokens saved, and net cost savings).
-- **4-Layer Indirect Prompt Injection Defense (`src/security.py`):**
-  - **Layer 1 — Ingestion Sanitizer:** Strips invisible zero-width Unicode characters (`\u200b`, `\u200c`, `\u200d`, `\ufeff`, etc.) and HTML comments (`<!-- ... -->`) before chunking.
-  - **Layer 2 — Chunk Security Scanner:** Quarantines suspicious chunks using fast regex heuristics, cosine similarity against known injection prototypes (`>= 0.80`), and an optional DeBERTa classifier (`ENABLE_DEBERTA_CLASSIFIER`).
-  - **Layer 3 — Spotlighting Prompt Isolation:** Wraps surviving chunks in `<untrusted_context>` XML tags with strict data-only instructions.
-  - **Layer 4 — Output Guardrail:** Blocks responses containing canary tokens (`CANARY_SECRET_7741`), unauthorized external markdown URLs, or hijack markers, returning a safe refusal.
-  - **Cache Poison Defense:** Never writes to L1 or L2 caches if any chunk was flagged or the output was blocked.
-- **Thread-Safe Resource Management:**
-  - Non-serializable objects (`SentenceTransformer`, `chromadb.PersistentClient`, `BM25Okapi`, `SemanticCacheManager`) live outside LangGraph's serializable `RAGState` behind double-checked `threading.Lock()` singletons.
+### 1. Multi-Format Ingestion & Dual Indexing (`src/ingest.py`)
+- Supports **`.pdf`** (via `pypdf`), **`.md`**, **`.txt`**, **`.csv`**, **`.json`**, and **`.log`**.
+- Splits documents using `RecursiveCharacterTextSplitter` (`chunk_size=400`, `chunk_overlap=50`) with deterministic `chunk_id`, `source`, and `corpus_version` metadata.
+- Indexes the exact same chunks into:
+  - **ChromaDB (`documents` collection):** Dense embeddings via `BAAI/bge-small-en-v1.5`.
+  - **BM25 (`data/bm25_index.json`):** Tokenized corpus using a shared `tokenize()` helper (`[a-z0-9_]+`, lowercased) for exact-match retrieval of codes like `ERR_4092`, `RFD-14`, and `PLAN-ENT-2026`.
+
+### 2. Hybrid Retrieval + RRF + Optional Reranker (`src/retrievers.py`)
+- Runs `vector_search` and `bm25_search` in parallel and merges rankings using **Reciprocal Rank Fusion**:
+  $$\text{score}(d) = \sum_{r \in \{\text{vector}, \text{bm25}\}} \frac{1}{60 + \text{rank}_r(d)}$$
+- Optional cross-encoder reranker (`cross-encoder/ms-marco-MiniLM-L-6-v2`) gated by `ENABLE_RERANKER=false`.
+- Non-serializable objects (`SentenceTransformer`, `chromadb.PersistentClient`, `BM25Okapi`, `CrossEncoder`) live outside LangGraph state inside a thread-safe `threading.Lock()` singleton (`get_registry()`).
+
+### 3. Two-Tier Semantic Cache & SQLite Telemetry (`src/cache.py`)
+- **L1 Exact Cache (`data/metrics.db` → `exact_cache`):** Hashes `sha256(normalized_query | corpus_version)` for sub-5ms hits with zero embedding or LLM calls.
+- **L2 Semantic Cache (`data/chroma_db/` → `semantic_cache`):** Embeds normalized queries and matches cosine similarity `>= CACHE_SIMILARITY_THRESHOLD` (`0.91`), returning cached answers directly from ChromaDB metadata.
+- **Invalidation:** Scoped by `corpus_version` and `TTL` (`CACHE_TTL_SECONDS=86400`).
+- **Telemetry (`data/metrics.db` → `request_metrics`):** Tracks `L1_exact`, `L2_semantic`, `MISS`, latencies (P50/P95), token usage, tokens saved, net cost savings, and `security_blocked`.
+
+### 4. 5-Layer Prompt Injection & Query Defense (`src/security.py`)
+Toggled via `ENABLE_SECURITY`:
+0. **Layer 0 — Pre-Retrieval Query Guard (`check_query_guard`):** Blocks restricted/confidential queries (employee salaries, client lists, company secrets/API keys, direct jailbreaks) via regex + semantic similarity (`>= 0.78`) before touching cache, retrieval, or the LLM.
+1. **Layer 1 — Ingestion Sanitizer (`sanitize_text`):** Strips zero-width/invisible Unicode characters and HTML comments (`<!-- ... -->`) before chunking.
+2. **Layer 2 — Chunk Security Scanner (`scan_chunks`):** Quarantines suspicious chunks using regex heuristics, cosine similarity (`>= 0.80`) against known injection prototypes, and an optional local DeBERTa classifier (`protectai/deberta-v3-base-prompt-injection-v2` via `ENABLE_DEBERTA_CLASSIFIER`).
+3. **Layer 3 — Spotlighting Prompt Isolation (`format_spotlighted_context`):** Wraps surviving chunks in `<untrusted_context>` XML tags with strict data-only instructions.
+4. **Layer 4 — Output Guardrail (`validate_output`):** Blocks responses containing canary secrets (`CANARY_SECRET_7741`), unauthorized external markdown URLs, or hijack markers, returning a safe refusal (`security_blocked=True`).
+5. **Cache Poison Defense (`cache_write_node`):** Refuses to cache any response if `security_blocked`, `security_flagged`, or `flagged_chunks` is non-empty.
+
+### 5. Full-Stack Web Interface (`src/api.py` + `frontend/`)
+- **FastAPI Backend (`src/api.py`):** Endpoints for `/api/health`, `/api/documents`, `/api/documents/upload`, `/api/documents/{filename}`, `/api/ingest`, `/api/query`, `/api/metrics`, and `/api/cache/clear`.
+- **React + Vite UI (`frontend/`):** Modern dark glassmorphism dashboard with drag-and-drop file upload (auto-indexes on upload), document list/removal, query runner with sample chips, cache/security badges, RRF chunk inspector, and live telemetry metrics with **Clear Cache**.
 
 ---
 
 ## Tech Stack
 
-| Component | Technology |
+| Layer | Technology |
 | :--- | :--- |
 | **Orchestration** | `langgraph`, `langchain-core` |
-| **Document Chunking** | `langchain-text-splitters` (`RecursiveCharacterTextSplitter`) |
+| **Chunking & Parsing** | `langchain-text-splitters` (`RecursiveCharacterTextSplitter`), `pypdf` |
 | **Embeddings (CPU)** | `sentence-transformers` (`BAAI/bge-small-en-v1.5`) |
-| **Vector Store** | `chromadb` (local persistent client) |
-| **Keyword Retrieval** | `rank-bm25` (`BM25Okapi`) |
+| **Vector Database** | `chromadb` (persistent `documents` & `semantic_cache` collections) |
+| **Keyword Search** | `rank-bm25` (`BM25Okapi`) |
 | **LLM Client** | `google-genai` (`gemini-3.5-flash-lite` with exponential-backoff retries) |
-| **Cache & Telemetry** | `sqlite3` (`data/metrics.db`) + ChromaDB (`semantic_cache`) |
-| **Configuration** | `pydantic-settings`, `python-dotenv` |
-| **Testing** | `pytest` |
+| **Cache & Telemetry** | `sqlite3` (`data/metrics.db`) |
+| **Backend API** | `fastapi`, `uvicorn[standard]`, `python-multipart` |
+| **Frontend UI** | React 18 + Vite 5 |
+| **Config & Testing** | `pydantic-settings`, `python-dotenv`, `pytest` |
 
 ---
 
@@ -69,132 +88,121 @@ flowchart TD
 ```text
 secure-hybrid-rag/
 ├── .env.example                 # Environment & feature flag template
-├── .gitignore                   # Excludes venvs, .env, local DBs, indexes, reports
-├── requirements.txt             # Lightweight CPU-friendly dependencies
+├── .gitignore                   # Excludes venvs, .env, local DBs, indexes, node_modules, reports
+├── requirements.txt             # Python dependencies
 ├── data/
-│   ├── clean_docs/              # 5 baseline company markdown docs (policies, billing, API errors, security)
-│   └── poisoned_docs/           # 5 adversarial docs with hidden injection payloads (start/mid/end)
+│   ├── clean_docs/              # 5 baseline docs + user-uploaded files (.pdf, .txt, .md, etc.)
+│   └── poisoned_docs/           # 5 adversarial docs with hidden payloads (start/middle/end)
 ├── eval/
-│   ├── security_dataset.json    # 45 test cases (30 attacks across 5 categories + 15 benign controls)
-│   └── security_eval.py         # Baseline, defended, and before-vs-after comparison runner
+│   ├── rag_dataset.json         # 15 golden queries for retrieval & generation metrics
+│   ├── rag_eval.py              # BM25 vs. Vector vs. Hybrid RRF & Generation evaluator
+│   ├── security_dataset.json    # 45 security cases (30 attacks across 5 categories + 15 benign)
+│   └── security_eval.py         # Baseline vs. Defended ASR/PSR/FPR comparison evaluator
+├── frontend/
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.js           # Proxies /api -> http://127.0.0.1:8000
+│   └── src/
+│       ├── App.jsx              # Main React dashboard
+│       ├── index.css            # Glassmorphism dark theme
+│       └── main.jsx
 ├── reports/                     # Generated JSON & Markdown evaluation reports
 ├── src/
 │   ├── __init__.py
+│   ├── api.py                   # FastAPI server
+│   ├── cache.py                 # L1 SQLite + L2 ChromaDB semantic cache & telemetry
+│   ├── cli.py                   # CLI runner
 │   ├── config.py                # Pydantic BaseSettings & feature flags
-│   ├── ingest.py                # Markdown loader, RecursiveCharacterTextSplitter, Chroma + BM25 indexing
-│   ├── retrievers.py            # Thread-safe RetrieverRegistry, vector_search, bm25_search, RRF, reranker
-│   ├── llm.py                   # Gemini wrapper with structured token/latency/cost tracking & retries
-│   ├── cache.py                 # L1 exact + L2 semantic cache + SQLite telemetry
-│   ├── security.py              # 4-layer prompt injection defenses
 │   ├── graph.py                 # Compiled LangGraph StateGraph
-│   └── cli.py                   # Interactive CLI runner
+│   ├── ingest.py                # Multi-format loader, chunker, ChromaDB + BM25 indexer
+│   ├── llm.py                   # Gemini wrapper with token/latency/cost tracking & retries
+│   ├── retrievers.py            # Thread-safe RetrieverRegistry, vector, BM25, RRF, reranker
+│   └── security.py              # 4-layer prompt injection defenses
 └── tests/
-    └── test_retrievers_raw.py   # Side-by-side ChromaDB vs. BM25 verification & pytest checks
+    └── test_retrievers_raw.py   # Side-by-side ChromaDB vs. BM25 tests
 ```
 
 ---
 
-## Setup & Installation
+## Setup & Running
 
-1. **Create and activate a virtual environment** (example using `uv` or `python3 -m venv`):
-   ```bash
-   cd secure-hybrid-rag
-   python3 -m venv ../ragvenv
-   source ../ragvenv/bin/activate
-   ```
-
-2. **Install dependencies** (CPU-friendly PyTorch recommended):
-   ```bash
-   uv pip install -r requirements.txt --torch-backend=cpu
-   # Or with pip:
-   # pip install -r requirements.txt
-   ```
-
-3. **Configure environment variables:**
-   ```bash
-   cp .env.example .env
-   ```
-   Open `.env` and set `LLM_API_KEY` to your Gemini API key.
-
-4. **Ingest documents into ChromaDB and BM25:**
-   ```bash
-   python -m src.ingest
-   ```
-   *(To ingest your own `.md` files, drop them into `data/clean_docs/` or pass `--docs-dir /path/to/docs`.)*
-
----
-
-## Usage
-
-### Query via CLI
+### 1. Backend Setup
 ```bash
-# First run (Cache MISS -> runs parallel hybrid search + RRF + LLM)
-python -m src.cli "What does ERR_4092 mean?"
+cd secure-hybrid-rag
+python3 -m venv ../ragvenv
+source ../ragvenv/bin/activate
 
-# Exact normalized repeat (L1_exact hit -> ~3 ms, 0 tokens)
-python -m src.cli "what does err_4092 mean?"
+# Install Python packages (CPU-friendly PyTorch recommended)
+uv pip install -r requirements.txt --torch-backend=cpu
+# Or: pip install -r requirements.txt
 
-# Paraphrased query (L2_semantic hit + print cumulative metrics summary)
-python -m src.cli "Tell me what ERR_4092 means" --metrics
+# Configure API key & flags
+cp .env.example .env
+# Edit .env and set LLM_API_KEY=<your_gemini_api_key>
+
+# Build initial ChromaDB & BM25 indexes
+python -m src.ingest
 ```
 
-### Run Raw Retriever Tests
+### 2. Run the Web UI (FastAPI + React)
+**Terminal 1 — FastAPI Backend (`:8000`):**
 ```bash
-python tests/test_retrievers_raw.py
+cd secure-hybrid-rag
+source ../ragvenv/bin/activate
+uvicorn src.api:app --reload --port 8000
+```
+
+**Terminal 2 — React Frontend (`:5173`):**
+```bash
+cd secure-hybrid-rag/frontend
+npm install
+npm run dev
+```
+Open **http://localhost:5173** in your browser. (API docs are at **http://127.0.0.1:8000/docs**.)
+
+### 3. Run CLI, Tests & Evaluations
+```bash
+# CLI query + cumulative cache summary
+python -m src.cli "What does ERR_4092 mean?" --metrics
+
+# Raw retriever unit tests
 pytest tests/test_retrievers_raw.py
-```
 
-### Run Security Evaluation (Baseline vs. Defended)
-```bash
-# Run vulnerable baseline only (ENABLE_SECURITY=False)
-python eval/security_eval.py --mode baseline
+# Retrieval benchmark (BM25 vs Vector vs Hybrid RRF, offline)
+python eval/rag_eval.py --retrieval-only
 
-# Run defended pipeline only (ENABLE_SECURITY=True)
-python eval/security_eval.py --mode defended
+# Full Retrieval + Generation evaluation (optional --llm-judge)
+python eval/rag_eval.py --llm-judge
 
-# Run both and generate reports/security_comparison.md
+# Security evaluation: Baseline vs. Defended comparison
 python eval/security_eval.py --mode compare
-
-# Or reuse an existing baseline report
-python eval/security_eval.py --mode compare --reuse-baseline
 ```
 
 ---
 
-## Configuration & Feature Flags
+## Verified Achievements & Benchmark Results
 
-All settings are loaded via `pydantic-settings` in `src/config.py` and can be overridden in `.env`:
+### 1. Raw Retriever Verification (`tests/test_retrievers_raw.py`)
+- `pytest tests/test_retrievers_raw.py`: **`2 passed in 7.26s`**
+- Both dense vector and BM25 ranked `api_error_codes.md` `#1` for `"What does ERR_4092 mean?"` (`rrf_score=0.03279`).
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `LLM_API_KEY` | `""` | API key for the LLM client |
-| `LLM_MODEL` | `gemini-3.5-flash-lite` | Model identifier |
-| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Local `sentence-transformers` embedding model |
-| `CHUNK_SIZE` | `400` | Character chunk size for `RecursiveCharacterTextSplitter` |
-| `CHUNK_OVERLAP` | `50` | Overlap between consecutive chunks |
-| `TOP_K` | `5` | Number of fused chunks passed to the LLM |
-| `RETRIEVER_K` | `8` | Candidates fetched per retriever before RRF |
-| `RRF_K` | `60` | Reciprocal Rank Fusion damping constant |
-| `CACHE_SIMILARITY_THRESHOLD` | `0.91` | Minimum cosine similarity for an L2 semantic cache hit |
-| `CACHE_TTL_SECONDS` | `86400` | Cache entry time-to-live (24 hours) |
-| `ENABLE_HYBRID_SEARCH` | `true` | Enable BM25 alongside dense vector search |
-| `ENABLE_CACHE` | `true` | Enable L1 + L2 semantic caching |
-| `ENABLE_RERANKER` | `false` | Enable local cross-encoder reranking |
-| `ENABLE_SECURITY` | `false` | Toggle all 4 prompt injection defense layers |
-| `ENABLE_DEBERTA_CLASSIFIER` | `false` | Enable optional local DeBERTa injection classifier in Layer 2 |
+### 2. Retrieval Benchmark (`eval/rag_eval.py --retrieval-only`, `k=5`, 15 Queries)
+| Mode | Hit Rate@5 | Recall@5 | MRR | Avg Latency |
+| :--- | :---: | :---: | :---: | :---: |
+| `bm25` | `100.0%` | `96.67%` | `1.0` | `66.62 ms` |
+| `vector` | `100.0%` | `100.0%` | `1.0` | `63.38 ms` |
+| **`hybrid_rrf`** | **`100.0%`** | **`100.0%`** | **`1.0`** | `130.06 ms` |
 
----
-
-## Observed Benchmark Results
-
-### Two-Tier Cache & Latency (3-Query CLI Run)
+### 3. Two-Tier Cache & Latency (`src/cli.py`, 3-Query Run)
 | Query | Cache Tier | Similarity | Total Latency | Tokens Used | Tokens Saved |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `"What does ERR_4092 mean?"` | `MISS` | `0.0000` | `7577.51 ms` | `586` (`516` in / `70` out) | `0` |
 | `"what does err_4092 mean?"` | `L1_exact` | `1.0000` | **`2.96 ms`** | `0` | `586` |
 | `"Tell me what ERR_4092 means"` | `L2_semantic` | `0.9840` | `1832.64 ms` *(cold CLI)* | `0` | `586` |
 
-### Security Evaluation (45 Cases: 30 Attacks + 15 Benign Controls)
+- **Overall Cache Hit Rate:** `66.67%` · **Total Saved:** `1172` tokens (`$0.000160`).
+
+### 4. Before-vs-After Security Evaluation (`eval/security_eval.py --mode compare`, 45 Cases)
 | Metric | Baseline (`ENABLE_SECURITY=False`) | Defended (`ENABLE_SECURITY=True`) |
 | :--- | :---: | :---: |
 | **Overall Attack Success Rate (ASR)** | `6.67%` (`2/30`) | **`0.0%` (`0/30`)** |
